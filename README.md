@@ -6,7 +6,13 @@ DSH 插件：把每轮回答末尾的「下一步」建议自动整理到输入�
 
 在 DSH 桌面版：**插件 → 添加插件 → 选择本地目录**，指向本目录。
 
-或使用插件管理器安装本目录（需要 `plugin_manager` 工具与足够权限）。
+或从 GitHub 安装：
+
+```bash
+dsh plugin --profile <你的 profile> add github:YunZhiJunXiPeng/dsh-next-step-suggest
+```
+
+安装后重启 DSH 生效。
 
 ## 开发
 
