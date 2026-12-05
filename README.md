@@ -1,0 +1,22 @@
+# dsh-next-step
+
+DSH 插件：把每轮回答末尾的「下一步」建议自动整理到输入框中，回车即发送，不合适可忽略（Esc）；可选开启「润色」，用当前模型把建议改写成可直接发送的指令（会消耗 token）。
+
+## 安装
+
+在 DSH 桌面版：**插件 → 添加插件 → 选择本地目录**，指向本目录。
+
+或使用插件管理器安装本目录（需要 `plugin_manager` 工具与足够权限）。
+
+## 开发
+
+```powershell
+node --test        # 运行纯函数单测（26 个用例）
+node build.mjs     # 由 src/ 重新生成 client.js
+```
+
+修改功能时请编辑 `src/core.mjs` 或 `src/client.mjs`，然后重新构建。
+
+## 配置
+
+偏好键：`localStorage['dsh.next-step-suggest']`，字段说明见 `docs/DETAIL.md`。

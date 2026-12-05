@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="自动下一步建议">
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="#0F172A"/>
+  <rect x="11" y="17" width="30" height="21" rx="6" fill="none" stroke="#93C5FD" stroke-width="3"/>
+  <path d="M18 27h15" stroke="#93C5FD" stroke-width="3" stroke-linecap="round"/>
+  <path d="M36 33l9 9-9 9" fill="none" stroke="#FBBF24" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
