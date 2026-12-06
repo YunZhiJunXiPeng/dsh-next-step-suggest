@@ -48,6 +48,110 @@ export function framePolishInput(text) {
   return `<suggestion>\n${safe}\n</suggestion>`
 }
 
+/** 润色模型的默认配置：跟随宿主当前模型。 */
+export const DEFAULT_POLISH_MODEL = Object.freeze({
+  mode: 'host',
+  baseURL: '',
+  apiKey: '',
+  model: '',
+})
+
+/** 经济型模型示例（仅作为填写提示，不做校验）。 */
+export const POLISH_MODEL_EXAMPLES = Object.freeze([
+  'deepseek-chat',
+  'qwen-turbo',
+  'glm-4-flash',
+  'gpt-4o-mini',
+])
+
+/** 截断到指定长度并去掉首尾空白。 */
+function trimmedField(value, maxLength) {
+  if (typeof value !== 'string') return ''
+  return value.trim().slice(0, maxLength)
+}
+
+/**
+ * 规范化 Base URL 输入：去空白、限长、去尾部斜杠，保留用户填写的路径。
+ * @param {unknown} value - 原始输入。
+ * @returns {string} 规范化后的 base（未拼接端点）。
+ */
+export function normalizeBaseURLInput(value) {
+  if (typeof value !== 'string') return ''
+  let url = value.trim()
+  if (url.length > 500) url = url.slice(0, 500)
+  url = url.replace(/\/+$/u, '')
+  return url
+}
+
+/**
+ * 把 Base URL 规范化为完整的 chat/completions 端点。
+ * @param {unknown} value - 用户填写的 base（可含或不含 /chat/completions）。
+ * @returns {string} 完整端点；无效时返回空串。
+ */
+export function normalizeBaseURL(value) {
+  const base = normalizeBaseURLInput(value)
+  if (!/^https?:\/\//iu.test(base)) return ''
+  if (/\/chat\/completions$/iu.test(base)) return base
+  return `${base}/chat/completions`
+}
+
+/**
+ * 掩码显示密钥：保留前 4 与后 4 字符。
+ * @param {unknown} value - 原始密钥。
+ * @returns {string} 掩码文本。
+ */
+export function maskSecret(value) {
+  if (typeof value !== 'string' || value === '') return ''
+  if (value.length <= 8) return `${value.slice(0, 1)}••••`
+  return `${value.slice(0, 4)}••••${value.slice(-4)}`
+}
+
+/**
+ * 规范化润色模型配置。
+ * @param {unknown} raw - 原始配置。
+ * @returns {{ mode: 'host' | 'custom', baseURL: string, apiKey: string, model: string }} 配置。
+ */
+export function normalizePolishModel(raw) {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_POLISH_MODEL }
+  return {
+    mode: raw.mode === 'custom' ? 'custom' : 'host',
+    baseURL: normalizeBaseURLInput(raw.baseURL),
+    apiKey: trimmedField(raw.apiKey, 200),
+    model: trimmedField(raw.model, 100),
+  }
+}
+
+/**
+ * 自定义模型配置是否完整可用。
+ * @param {{ mode?: string, baseURL?: string, apiKey?: string, model?: string } | undefined} config - 配置。
+ * @returns {boolean} 是否可用。
+ */
+export function isCustomModelReady(config) {
+  if (!config || config.mode !== 'custom') return false
+  return normalizeBaseURL(config.baseURL) !== ''
+    && typeof config.apiKey === 'string' && config.apiKey !== ''
+    && typeof config.model === 'string' && config.model !== ''
+}
+
+/**
+ * 构造 OpenAI Chat Completions 请求体。
+ * @param {string} modelName - 模型名。
+ * @param {string} system - 系统提示词。
+ * @param {string} text - 待润色文本。
+ * @returns {object} 请求体。
+ */
+export function buildOpenAIRequestBody(modelName, system, text) {
+  return {
+    model: modelName,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: framePolishInput(text) },
+    ],
+    temperature: 0.2,
+    max_tokens: 256,
+  }
+}
+
 /** 偏好存储键。 */
 export const PREFERENCES_STORAGE_KEY = 'dsh.next-step-suggest'
 
@@ -85,12 +189,19 @@ export function normalizePolishedText(raw, maxLength = DEFAULT_POLISH_MAX_LENGTH
 
 /** 条件式建议的默认触发词（大小写不敏感）。 */
 export const DEFAULT_TRIGGER_PATTERNS = Object.freeze([
+  '如果你',
+  '假如你',
+  '要是你',
+  '若你',
   '如果你想',
   '假如你想',
   '如果你需要',
   '假如你需要',
   '如果需要',
   '若你想',
+  '需要的话',
+  '回我',
+  '告诉我',
   '你也可以',
   "If you want",
   "If you'd like",
@@ -121,6 +232,7 @@ export function defaultPreferences() {
     patterns: [...DEFAULT_TRIGGER_PATTERNS],
     escDismiss: true,
     polish: false,
+    model: { ...DEFAULT_POLISH_MODEL },
   }
 }
 
@@ -437,6 +549,7 @@ export function mergePreferences(raw) {
     patterns: normalizePatterns(raw.patterns),
     escDismiss: raw.escDismiss !== false,
     polish: raw.polish === true,
+    model: normalizePolishModel(raw.model),
   }
 }
 

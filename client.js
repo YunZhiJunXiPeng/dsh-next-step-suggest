@@ -52,6 +52,110 @@ function framePolishInput(text) {
   return `<suggestion>\n${safe}\n</suggestion>`
 }
 
+/** 润色模型的默认配置：跟随宿主当前模型。 */
+const DEFAULT_POLISH_MODEL = Object.freeze({
+  mode: 'host',
+  baseURL: '',
+  apiKey: '',
+  model: '',
+})
+
+/** 经济型模型示例（仅作为填写提示，不做校验）。 */
+const POLISH_MODEL_EXAMPLES = Object.freeze([
+  'deepseek-chat',
+  'qwen-turbo',
+  'glm-4-flash',
+  'gpt-4o-mini',
+])
+
+/** 截断到指定长度并去掉首尾空白。 */
+function trimmedField(value, maxLength) {
+  if (typeof value !== 'string') return ''
+  return value.trim().slice(0, maxLength)
+}
+
+/**
+ * 规范化 Base URL 输入：去空白、限长、去尾部斜杠，保留用户填写的路径。
+ * @param {unknown} value - 原始输入。
+ * @returns {string} 规范化后的 base（未拼接端点）。
+ */
+function normalizeBaseURLInput(value) {
+  if (typeof value !== 'string') return ''
+  let url = value.trim()
+  if (url.length > 500) url = url.slice(0, 500)
+  url = url.replace(/\/+$/u, '')
+  return url
+}
+
+/**
+ * 把 Base URL 规范化为完整的 chat/completions 端点。
+ * @param {unknown} value - 用户填写的 base（可含或不含 /chat/completions）。
+ * @returns {string} 完整端点；无效时返回空串。
+ */
+function normalizeBaseURL(value) {
+  const base = normalizeBaseURLInput(value)
+  if (!/^https?:\/\//iu.test(base)) return ''
+  if (/\/chat\/completions$/iu.test(base)) return base
+  return `${base}/chat/completions`
+}
+
+/**
+ * 掩码显示密钥：保留前 4 与后 4 字符。
+ * @param {unknown} value - 原始密钥。
+ * @returns {string} 掩码文本。
+ */
+function maskSecret(value) {
+  if (typeof value !== 'string' || value === '') return ''
+  if (value.length <= 8) return `${value.slice(0, 1)}••••`
+  return `${value.slice(0, 4)}••••${value.slice(-4)}`
+}
+
+/**
+ * 规范化润色模型配置。
+ * @param {unknown} raw - 原始配置。
+ * @returns {{ mode: 'host' | 'custom', baseURL: string, apiKey: string, model: string }} 配置。
+ */
+function normalizePolishModel(raw) {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_POLISH_MODEL }
+  return {
+    mode: raw.mode === 'custom' ? 'custom' : 'host',
+    baseURL: normalizeBaseURLInput(raw.baseURL),
+    apiKey: trimmedField(raw.apiKey, 200),
+    model: trimmedField(raw.model, 100),
+  }
+}
+
+/**
+ * 自定义模型配置是否完整可用。
+ * @param {{ mode?: string, baseURL?: string, apiKey?: string, model?: string } | undefined} config - 配置。
+ * @returns {boolean} 是否可用。
+ */
+function isCustomModelReady(config) {
+  if (!config || config.mode !== 'custom') return false
+  return normalizeBaseURL(config.baseURL) !== ''
+    && typeof config.apiKey === 'string' && config.apiKey !== ''
+    && typeof config.model === 'string' && config.model !== ''
+}
+
+/**
+ * 构造 OpenAI Chat Completions 请求体。
+ * @param {string} modelName - 模型名。
+ * @param {string} system - 系统提示词。
+ * @param {string} text - 待润色文本。
+ * @returns {object} 请求体。
+ */
+function buildOpenAIRequestBody(modelName, system, text) {
+  return {
+    model: modelName,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: framePolishInput(text) },
+    ],
+    temperature: 0.2,
+    max_tokens: 256,
+  }
+}
+
 /** 偏好存储键。 */
 const PREFERENCES_STORAGE_KEY = 'dsh.next-step-suggest'
 
@@ -89,12 +193,19 @@ function normalizePolishedText(raw, maxLength = DEFAULT_POLISH_MAX_LENGTH) {
 
 /** 条件式建议的默认触发词（大小写不敏感）。 */
 const DEFAULT_TRIGGER_PATTERNS = Object.freeze([
+  '如果你',
+  '假如你',
+  '要是你',
+  '若你',
   '如果你想',
   '假如你想',
   '如果你需要',
   '假如你需要',
   '如果需要',
   '若你想',
+  '需要的话',
+  '回我',
+  '告诉我',
   '你也可以',
   "If you want",
   "If you'd like",
@@ -125,6 +236,7 @@ function defaultPreferences() {
     patterns: [...DEFAULT_TRIGGER_PATTERNS],
     escDismiss: true,
     polish: false,
+    model: { ...DEFAULT_POLISH_MODEL },
   }
 }
 
@@ -441,6 +553,7 @@ function mergePreferences(raw) {
     patterns: normalizePatterns(raw.patterns),
     escDismiss: raw.escDismiss !== false,
     polish: raw.polish === true,
+    model: normalizePolishModel(raw.model),
   }
 }
 
@@ -619,19 +732,160 @@ const CSS = `
   color: inherit; padding: 3px 6px; font-size: 12px;
 }
 .dss-settings-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.dss-model {
+  margin-top: 4px; padding-top: 8px;
+  border-top: 1px dashed var(--dsw-alias-border-l1, rgba(127,127,127,0.28));
+  display: grid; gap: 8px;
+}
+.dss-model-title { font-weight: 600; color: var(--dsw-alias-label-primary, inherit); }
+.dss-test-ok { color: var(--dsw-alias-label-success, #16a34a); }
+.dss-test-fail { color: var(--dsw-alias-label-danger, #dc2626); }
+.dss-gear {
+  appearance: none; border: none; background: transparent; color: inherit; cursor: pointer;
+  width: 26px; height: 26px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--dsw-radius-sm, 6px);
+}
+.dss-gear:hover { background: var(--dsw-alias-bg-overlay, rgba(127,127,127,0.12)); }
+.dss-icon { display: block; }
 `
 
-/** 插入一次样式表（组件卸载时由 React 移除 style 元素）。 */
-function StyleTag() {
-  return h('style', { 'data-dss-next-step': STYLE_ID, dangerouslySetInnerHTML: { __html: CSS } })
+/** 把样式表插入文档（插件加载时注入，卸载时移除），保证工具栏图标也有样式。 */
+function installStyles() {
+  if (typeof document === 'undefined' || !document.head) return () => {}
+  const style = document.createElement('style')
+  style.setAttribute('data-dss-next-step', STYLE_ID)
+  style.textContent = CSS
+  document.head.appendChild(style)
+  return () => {
+    style.remove()
+  }
+}
+
+/** 设置面板的全局开关。 */
+const settingsStore = {
+  open: false,
+  listeners: new Set(),
+  subscribe(listener) {
+    settingsStore.listeners.add(listener)
+    return () => {
+      settingsStore.listeners.delete(listener)
+    }
+  },
+  get() {
+    return settingsStore.open
+  },
+  set(value) {
+    settingsStore.open = value
+    for (const listener of settingsStore.listeners) listener()
+  },
+}
+
+/** 订阅设置开关。 */
+function useSettingsOpen() {
+  return React.useSyncExternalStore(settingsStore.subscribe, settingsStore.get, settingsStore.get)
+}
+
+/** 手动触发信号：点击工具栏图标时递增，让 Dock 强制从最近一条回答提取建议。 */
+const manualTriggerStore = {
+  version: 0,
+  listeners: new Set(),
+  subscribe(listener) {
+    manualTriggerStore.listeners.add(listener)
+    return () => {
+      manualTriggerStore.listeners.delete(listener)
+    }
+  },
+  get() {
+    return manualTriggerStore.version
+  },
+  bump() {
+    manualTriggerStore.version += 1
+    for (const listener of manualTriggerStore.listeners) listener()
+  },
+}
+
+/** 订阅手动触发信号。 */
+function useManualTrigger() {
+  return React.useSyncExternalStore(
+    manualTriggerStore.subscribe,
+    manualTriggerStore.get,
+    manualTriggerStore.get,
+  )
+}
+
+/** 工具栏图标：热饮杯（杯子 + 把手 + 三条热气，22px）。换图标时只改这个常量即可。 */
+const TRIGGER_ICON = {
+  viewBox: '0 0 24 24',
+  size: 22,
+  elements: [
+    {
+      tag: 'path',
+      d: 'M4 9h12v6.5c0 2.2-1.6 4-3.8 4H7.8C5.6 19.5 4 17.7 4 15.5z',
+      fill: '#D4AF37',
+      stroke: '#6B4E12',
+      'stroke-width': 1.4,
+      'stroke-linejoin': 'round',
+    },
+    {
+      tag: 'path',
+      d: 'M16 10.5h1.6a2.8 2.8 0 0 1 0 5.6H16',
+      fill: 'none',
+      stroke: '#6B4E12',
+      'stroke-width': 1.4,
+      'stroke-linecap': 'round',
+    },
+    {
+      tag: 'path',
+      d: 'M7 7.4c0-1.1 1-1.4 1-2.5M9.7 7.4c0-1.1 1-1.4 1-2.5M12.4 7.4c0-1.1 1-1.4 1-2.5',
+      fill: 'none',
+      stroke: '#6B4E12',
+      'stroke-width': 1.1,
+      'stroke-linecap': 'round',
+    },
+  ],
+}
+
+/** 渲染工具栏图标。 */
+function TriggerIcon() {
+  return h(
+    'svg',
+    {
+      viewBox: TRIGGER_ICON.viewBox,
+      width: TRIGGER_ICON.size,
+      height: TRIGGER_ICON.size,
+      'aria-hidden': true,
+      focusable: false,
+      className: 'dss-icon',
+    },
+    TRIGGER_ICON.elements.map(({ tag, ...rest }, index) => h(tag, { key: index, ...rest })),
+  )
+}
+
+/** 常驻在输入框工具栏的入口：点击后立即从最近一条回答里找建议。 */
+function TriggerButton() {
+  return h(
+    'button',
+    {
+      type: 'button',
+      className: 'dss-gear',
+      title: '立即从最近一条回答中查找下一步建议',
+      'aria-label': '立即从最近一条回答中查找下一步建议',
+      onClick: (event) => {
+        event.preventDefault()
+        manualTriggerStore.bump()
+      },
+    },
+    h(TriggerIcon, null),
+  )
 }
 
 /** 请求宿主润色一条建议；失败时抛出可读错误。 */
-async function requestPolish(text, sessionId, signal) {
+async function requestPolish(text, sessionId, signal, model) {
   const response = await fetch('/next-step/polish', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text, sessionId }),
+    body: JSON.stringify({ text, sessionId, model }),
     signal,
   })
   let data = null
@@ -657,6 +911,30 @@ function SettingsPanel(props) {
   const [polish, setPolish] = useState(preferences.polish)
   const [patterns, setPatterns] = useState(preferences.patterns.join('，'))
   const [onlySession, setOnlySession] = useState(sessionScoped)
+  const [modelMode, setModelMode] = useState(preferences.model.mode)
+  const [baseURL, setBaseURL] = useState(preferences.model.baseURL)
+  const [apiKey, setApiKey] = useState(preferences.model.apiKey)
+  const [modelName, setModelName] = useState(preferences.model.model)
+  const [testing, setTesting] = useState(false)
+  const [testState, setTestState] = useState(null)
+
+  const runTest = async () => {
+    setTesting(true)
+    setTestState(null)
+    try {
+      const response = await fetch('/next-step/test-model', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: { mode: 'custom', baseURL, apiKey, model: modelName } }),
+      })
+      const data = await response.json().catch(() => null)
+      setTestState(data && typeof data === 'object' ? data : { ok: false, error: '无法解析响应' })
+    } catch (error) {
+      setTestState({ ok: false, error: String(error) })
+    } finally {
+      setTesting(false)
+    }
+  }
 
   const submit = (event) => {
     event.preventDefault()
@@ -676,6 +954,7 @@ function SettingsPanel(props) {
       escDismiss,
       polish,
       patterns: patternList,
+      model: { mode: modelMode, baseURL, apiKey, model: modelName },
     }, onlySession && canScopeSession ? 'session' : 'global')
   }
 
@@ -756,6 +1035,77 @@ function SettingsPanel(props) {
       }),
     ),
     h(
+      'div',
+      { className: 'dss-model' },
+      h('div', { className: 'dss-model-title' }, '润色模型'),
+      h(
+        'label',
+        { className: 'dss-row' },
+        h('span', null, '模型来源'),
+        h(
+          'select',
+          { value: modelMode, onChange: (event) => setModelMode(event.target.value) },
+          h('option', { value: 'host' }, '宿主当前模型'),
+          h('option', { value: 'custom' }, '自定义模型（可用经济型）'),
+        ),
+      ),
+      modelMode === 'custom'
+        && h(
+          React.Fragment,
+          null,
+          h(
+            'label',
+            { className: 'dss-row' },
+            h('span', null, 'Base URL'),
+            h('input', {
+              type: 'text',
+              value: baseURL,
+              placeholder: 'https://api.deepseek.com/v1',
+              onChange: (event) => setBaseURL(event.target.value),
+            }),
+          ),
+          h(
+            'label',
+            { className: 'dss-row' },
+            h('span', null, 'API Key'),
+            h('input', {
+              type: 'password',
+              value: apiKey,
+              placeholder: 'sk-...',
+              onChange: (event) => setApiKey(event.target.value),
+            }),
+          ),
+          h(
+            'label',
+            { className: 'dss-row' },
+            h('span', null, '模型名'),
+            h('input', {
+              type: 'text',
+              value: modelName,
+              placeholder: POLISH_MODEL_EXAMPLES.join(' / '),
+              onChange: (event) => setModelName(event.target.value),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'dss-row' },
+            h(
+              'button',
+              { type: 'button', className: 'dss-btn', onClick: runTest, disabled: testing },
+              testing ? '测试中…' : '测试连接',
+            ),
+            testState
+              && h(
+                'span',
+                { className: testState.ok ? 'dss-test-ok' : 'dss-test-fail' },
+                testState.ok
+                  ? `连接成功（${testState.elapsedMs} ms，${testState.model}）`
+                  : `失败：${testState.error}`,
+              ),
+          ),
+        ),
+    ),
+    h(
       'label',
       { className: 'dss-row' },
       h('input', {
@@ -793,7 +1143,7 @@ function DockInner(props) {
   const [preferences, setPreferences] = useState(() => loadPreferences(undefined, sessionId))
   const [sessionScoped, setSessionScoped] = useState(() => hasSessionOverride(undefined, sessionId))
   const [pending, setPending] = useState(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const manualTrigger = useManualTrigger()
 
   const nodes = chat && chat.legacy ? chat.legacy.nodes : undefined
   const timeline = chat ? chat.timeline : undefined
@@ -872,7 +1222,7 @@ function DockInner(props) {
     const controller = new AbortController()
     polishAbortRef.current = controller
     setPending({ ...entry, summary: suggestionSummary(result.text), phase: 'polishing' })
-    requestPolish(result.text, sessionId, controller.signal)
+    requestPolish(result.text, sessionId, controller.signal, preferences.model)
       .then((polished) => {
         if (controller.signal.aborted) return
         polishAbortRef.current = null
@@ -946,7 +1296,7 @@ function DockInner(props) {
     savePreferences(undefined, next, { scope, sessionId })
     setPreferences(mergePreferences(next))
     setSessionScoped(scope === 'session')
-    setSettingsOpen(false)
+    settingsStore.set(false)
   }, [sessionId])
 
   const handleClearOverride = useCallback(() => {
@@ -995,57 +1345,129 @@ function DockInner(props) {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [pending, preferences.escDismiss, inputActions])
 
+  // 手动触发：点击工具栏图标时，强制从最近一条回答里提取一次建议。
+  const lastManualRef = useRef(0)
+  useEffect(() => {
+    if (manualTrigger === 0 || manualTrigger === lastManualRef.current) return undefined
+    lastManualRef.current = manualTrigger
+
+    const node = findLastAssistant(nodes)
+    if (!node) {
+      setPending({
+        seq: -1,
+        turn: 0,
+        text: '',
+        summary: '',
+        notice: '还没有可用的回答，先发一条消息试试',
+        filled: false,
+      })
+      return undefined
+    }
+
+    let result = null
+    try {
+      result = extractSuggestion(assistantText(node), {
+        keywords: preferences.keywords,
+        maxLength: preferences.maxLength,
+        patterns: preferences.patterns,
+      })
+    } catch {
+      result = null
+    }
+    if (!result) {
+      setPending({
+        seq: node.seq,
+        turn: node.turn,
+        text: '',
+        summary: '',
+        notice: '最近一条回答里没有找到「下一步」建议',
+        filled: false,
+      })
+      return undefined
+    }
+
+    handledSeqRef.current = Math.max(handledSeqRef.current, node.seq)
+    const entry = { seq: node.seq, turn: node.turn, text: result.text }
+
+    if (!preferences.polish) {
+      fillEntry(entry, result.text, {})
+      return undefined
+    }
+
+    const controller = new AbortController()
+    polishAbortRef.current = controller
+    setPending({ ...entry, summary: suggestionSummary(result.text), phase: 'polishing' })
+    requestPolish(result.text, sessionId, controller.signal, preferences.model)
+      .then((polished) => {
+        if (controller.signal.aborted) return
+        polishAbortRef.current = null
+        fillEntry(entry, polished, { polished: true, polishFailed: false })
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return
+        polishAbortRef.current = null
+        fillEntry(entry, result.text, { polished: false, polishFailed: true })
+      })
+    return undefined
+  }, [manualTrigger, nodes, preferences, sessionId, fillEntry])
+
   const toggleSettings = useCallback(() => {
-    setSettingsOpen((value) => !value)
+    settingsStore.set(!settingsStore.get())
   }, [])
 
-  if (!pending) return null
+  const settingsOpen = useSettingsOpen()
 
-  const polishing = pending.phase === 'polishing'
-  const badge = polishing ? '⏳' : pending.filled ? '✓' : '💡'
-  const headline = polishing
-    ? '正在润色下一步建议…'
-    : pending.polishFailed
-      ? '建议已填入（润色未完成，已使用原文） · '
-      : pending.polished
-        ? '已润色的建议已填入 · '
-        : pending.filled
-          ? '下一步建议已填入 · '
-          : '发现一条下一步建议 · '
+  if (!pending && !settingsOpen) return null
+
+  const polishing = pending ? pending.phase === 'polishing' : false
+  const badge = pending
+    ? (polishing ? '⏳' : pending.notice ? '·' : pending.filled ? '✓' : '💡')
+    : ''
+  let headline = ''
+  if (pending) {
+    if (pending.notice) headline = pending.notice
+    else if (polishing) headline = '正在润色下一步建议…'
+    else if (pending.polishFailed) headline = '建议已填入（润色未完成，已使用原文） · '
+    else if (pending.polished) headline = '已润色的建议已填入 · '
+    else if (pending.filled) headline = '下一步建议已填入 · '
+    else headline = '发现一条下一步建议 · '
+  }
 
   return h(
     'div',
     { className: 'dss-dock', role: 'status', 'aria-live': 'polite' },
-    h(StyleTag, null),
-    h(
-      'div',
-      { className: 'dss-bar' },
-      h('span', { className: 'dss-badge', 'aria-hidden': true }, badge),
-      h(
-        'span',
-        { className: 'dss-text' },
-        headline,
-        h('span', { className: 'dss-summary', title: pending.summary }, pending.summary),
-      ),
-      h(
+    pending
+      && h(
         'div',
-        { className: 'dss-actions' },
-        !pending.filled
-          && !polishing
-          && h('button', { type: 'button', className: 'dss-btn dss-btn-primary', onClick: handleFill }, '填入'),
-        h('button', { type: 'button', className: 'dss-btn', onClick: handleIgnore }, polishing ? '取消' : '忽略'),
+        { className: 'dss-bar' },
+        h('span', { className: 'dss-badge', 'aria-hidden': true }, badge),
         h(
-          'button',
-          {
-            type: 'button',
-            className: 'dss-btn dss-btn-ghost',
-            onClick: toggleSettings,
-            'aria-expanded': settingsOpen,
-          },
-          '设置',
+          'span',
+          { className: 'dss-text' },
+          headline,
+          pending.summary
+            && h('span', { className: 'dss-summary', title: pending.summary }, pending.summary),
+        ),
+        h(
+          'div',
+          { className: 'dss-actions' },
+          !pending.filled
+            && !polishing
+            && !pending.notice
+            && h('button', { type: 'button', className: 'dss-btn dss-btn-primary', onClick: handleFill }, '填入'),
+          h('button', { type: 'button', className: 'dss-btn', onClick: handleIgnore }, polishing ? '取消' : '忽略'),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dss-btn dss-btn-ghost',
+              onClick: toggleSettings,
+              'aria-expanded': settingsOpen,
+            },
+            '设置',
+          ),
         ),
       ),
-    ),
     settingsOpen
       && h(SettingsPanel, {
         preferences,
@@ -1053,7 +1475,7 @@ function DockInner(props) {
         canScopeSession: Boolean(sessionId),
         onSave: handleSaveSettings,
         onClearOverride: handleClearOverride,
-        onClose: () => setSettingsOpen(false),
+        onClose: () => settingsStore.set(false),
       }),
   )
 }
@@ -1066,9 +1488,16 @@ function NextStepDock(props) {
 
 /** 客户端插件入口。 */
 function apply(ctx) {
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => installStyles(), 'next-step: styles')
+  }
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
     { name: 'conversation.input.dock', id: 'next-step-suggest', order: 20 },
     NextStepDock,
+  ))
+  ctx.slots.inject('conversation.input.right', () => ctx.slots.register(
+    { name: 'conversation.input.right', id: 'next-step-trigger', order: 5 },
+    TriggerButton,
   ))
 }
 

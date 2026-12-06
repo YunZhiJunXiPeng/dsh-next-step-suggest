@@ -8,7 +8,8 @@ Turns the "next step" suggestion at the end of each completed answer into a read
 - When there is no heading, falls back to a conditional sentence in the last two paragraphs ("If you want…", "If you need…", "如果你想…").
 - Auto-fills only when the composer is empty; never overwrites an existing draft. A non-empty draft gets an optional "Fill" entry instead.
 - **Esc**: dismiss the filled suggestion with one keystroke; an edited draft is preserved.
-- Optional **polish**: rewrites the suggestion into a direct instruction through the current session model. Off by default, costs tokens, and falls back to the original text on failure or timeout.
+- Optional **polish**: rewrites the suggestion into a direct instruction. Off by default, costs tokens, and falls back to the original text on failure or timeout.
+- **Configurable polish model**: use the host's current model (default) or a custom OpenAI-compatible endpoint with your own Base URL, API key and model name, plus a "Test connection" button.
 - **Per-session settings**: a global default plus optional overrides for individual conversations.
 - No model calls unless polish is enabled.
 
@@ -25,7 +26,8 @@ Preferences are stored under `localStorage['dsh.next-step-suggest']`:
     "maxLength": 1000,
     "patterns": ["如果你想", "If you want"],
     "escDismiss": true,
-    "polish": false
+    "polish": false,
+    "model": { "mode": "host", "baseURL": "", "apiKey": "", "model": "" }
   },
   "sessions": { "<session-id>": { "polish": true } }
 }
@@ -37,7 +39,8 @@ Preferences are stored under `localStorage['dsh.next-step-suggest']`:
 - `maxLength`: suggestion length cap (1–4000), truncated at a sentence boundary.
 - `patterns`: conditional triggers used only when no heading exists.
 - `escDismiss`: set to `false` to hand Esc back to the host.
-- `polish`: set to `true` to rewrite the suggestion with the current session model before filling.
+- `polish`: set to `true` to rewrite the suggestion before filling.
+- `model`: polish model. `mode: "host"` uses the host's current model; `mode: "custom"` uses `baseURL` + `apiKey` + `model` against an OpenAI-compatible `/chat/completions` endpoint. The API key stays local and is masked in the UI.
 
 ## Scope
 

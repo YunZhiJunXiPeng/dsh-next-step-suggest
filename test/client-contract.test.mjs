@@ -15,6 +15,7 @@ function fakeReact() {
     useMemo: () => undefined,
     useRef: () => ({ current: undefined }),
     useCallback: (fn) => fn,
+    useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
   }
   return React
 }
@@ -37,7 +38,7 @@ test('C-2 factory 返回带 slots 注入的插件对象', () => {
   assert.equal(typeof plugin.apply, 'function')
 })
 
-test('C-3 apply 注册到 conversation.input.dock 且 id/order 正确', () => {
+test('C-3 apply 注册 dock 与工具栏入口', () => {
   const sandbox = { __ModuleLoader__: { config: null, load(config) { this.config = config } } }
   // eslint-disable-next-line no-new-func
   new Function('window', 'require', source)(sandbox, fakeReact)
@@ -58,12 +59,19 @@ test('C-3 apply 注册到 conversation.input.dock 且 id/order 正确', () => {
   }
   plugin.apply(ctx)
 
-  assert.deepEqual(events[0], ['inject', 'conversation.input.dock'])
-  assert.equal(events[1][0], 'register')
-  assert.equal(events[1][1].name, 'conversation.input.dock')
-  assert.equal(events[1][1].id, 'next-step-suggest')
-  assert.equal(events[1][1].order, 20)
-  assert.equal(typeof events[1][2], 'function')
+  const registrations = events.filter((entry) => entry[0] === 'register')
+  assert.equal(registrations.length, 2)
+
+  const dock = registrations.find((entry) => entry[1].name === 'conversation.input.dock')
+  assert.ok(dock)
+  assert.equal(dock[1].id, 'next-step-suggest')
+  assert.equal(dock[1].order, 20)
+  assert.equal(typeof dock[2], 'function')
+
+  const trigger = registrations.find((entry) => entry[1].name === 'conversation.input.right')
+  assert.ok(trigger)
+  assert.equal(trigger[1].id, 'next-step-trigger')
+  assert.equal(typeof trigger[2], 'function')
 })
 
 test('C-4 组件在标准 Props 缺失时安全返回 null', () => {
@@ -72,13 +80,18 @@ test('C-4 组件在标准 Props 缺失时安全返回 null', () => {
   new Function('window', 'require', source)(sandbox, fakeReact)
   const plugin = sandbox.__ModuleLoader__.config.factory(fakeReact)
 
-  let component = null
+  const components = {}
   plugin.apply({
     slots: {
-      inject(name, callback) { return callback() },
-      register(options, registered) { component = registered },
+      inject(name, callback) {
+        return callback()
+      },
+      register(options, registered) {
+        components[options.name] = registered
+      },
     },
   })
-  assert.equal(component({}), null)
-  assert.equal(component({ useConversation: () => null }), null)
+  const dock = components['conversation.input.dock']
+  assert.equal(dock({}), null)
+  assert.equal(dock({ useConversation: () => null }), null)
 })

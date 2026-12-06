@@ -78,3 +78,15 @@ test('Q-11 标题段落为空时回退条件句', () => {
   assert.ok(result)
   assert.equal(result.conditional, true)
 })
+
+test('Q-12 宽松条件句「如果…回我」命中', () => {
+  const markdown = '如果看图后更喜欢 B，回我一句「用钱袋」，我就把图标换掉。'
+  const result = extractConditionalSuggestion(markdown)
+  assert.ok(result)
+  assert.match(result, /用钱袋/u)
+})
+
+test('Q-13 普通陈述不误判', () => {
+  assert.equal(extractConditionalSuggestion('这个功能已经完成，没有问题。'), null)
+  assert.equal(extractConditionalSuggestion('如果失败会返回 500 错误。'), null)
+})

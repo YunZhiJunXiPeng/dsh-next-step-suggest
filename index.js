@@ -4,15 +4,58 @@
  */
 import {
   POLISH_SYSTEM_PROMPT,
+  buildOpenAIRequestBody,
   framePolishInput,
+  isCustomModelReady,
+  normalizeBaseURL,
   normalizePolishedText,
+  normalizePolishModel,
 } from './src/core.mjs'
 
 const POLISH_PATH = '/next-step/polish'
+const TEST_PATH = '/next-step/test-model'
 const MAX_BODY_BYTES = 16 * 1024
 const TIMEOUT_MS = 15_000
+const TEST_TIMEOUT_MS = 10_000
 const MAX_TOKENS = 256
 const TEMPERATURE = 0.2
+
+/** HTTP 状态码到可读错误的映射（不含敏感信息）。 */
+function errorMessageForStatus(status) {
+  switch (status) {
+    case 401:
+      return '认证失败（401），请检查 API Key'
+    case 403:
+      return '无权限（403），请检查 Key 的访问范围'
+    case 404:
+      return '接口或模型不存在（404），请检查 Base URL 与模型名'
+    case 429:
+      return '请求过于频繁（429），请稍后再试'
+    default:
+      return `服务端错误（${status}）`
+  }
+}
+
+/** 直接调用 OpenAI 兼容接口（自定义模型模式）。 */
+async function callCustomModel(config, text, signal) {
+  const url = normalizeBaseURL(config.baseURL)
+  if (!url) throw new Error('Base URL 无效，请填写 http(s) 地址')
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${config.apiKey}`,
+    },
+    body: JSON.stringify(buildOpenAIRequestBody(config.model, POLISH_SYSTEM_PROMPT, text)),
+    signal,
+  })
+  if (!response.ok) throw new Error(errorMessageForStatus(response.status))
+  const data = await response.json().catch(() => null)
+  const content = data && data.choices && data.choices[0] && data.choices[0].message
+    ? data.choices[0].message.content
+    : ''
+  return typeof content === 'string' ? content : ''
+}
 
 /** 只依赖模型服务；webServer 通过 ctx.inject 懒挂载（纯 CLI 组合下自动缺席）。 */
 export const inject = ['llm']
@@ -161,17 +204,8 @@ async function handleRequest(ctx, request, response) {
   }
 
   const sessionId = typeof record.sessionId === 'string' ? record.sessionId : undefined
-  const route = sessionRouteOf(ctx, sessionId) || defaultRouteOf(ctx)
-  if (!route) {
-    sendJson(response, 503, { ok: false, message: '未配置可用模型' })
-    return
-  }
-
-  const llm = ctx.get('llm')
-  if (!llm || typeof llm.stream !== 'function') {
-    sendJson(response, 503, { ok: false, message: 'LLM 服务不可用' })
-    return
-  }
+  const modelConfig = normalizePolishModel(record.model)
+  const customReady = isCustomModelReady(modelConfig)
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
@@ -181,12 +215,33 @@ async function handleRequest(ctx, request, response) {
   response.on('close', onClose)
 
   try {
-    const polished = await streamPolishedText(llm, route, text, controller.signal)
+    let polished = ''
+    let provider = 'custom'
+    let modelName = modelConfig.model
+
+    if (customReady) {
+      polished = await callCustomModel(modelConfig, text, controller.signal)
+    } else {
+      const route = sessionRouteOf(ctx, sessionId) || defaultRouteOf(ctx)
+      if (!route) {
+        sendJson(response, 503, { ok: false, message: '未配置可用模型' })
+        return
+      }
+      const llm = ctx.get('llm')
+      if (!llm || typeof llm.stream !== 'function') {
+        sendJson(response, 503, { ok: false, message: 'LLM 服务不可用' })
+        return
+      }
+      polished = await streamPolishedText(llm, route, text, controller.signal)
+      provider = route.provider
+      modelName = route.model
+    }
+
     if (!polished) {
       sendJson(response, 422, { ok: false, message: '润色结果为空' })
       return
     }
-    sendJson(response, 200, { ok: true, text: polished, provider: route.provider, model: route.model })
+    sendJson(response, 200, { ok: true, text: polished, provider, model: modelName })
   } catch (error) {
     const aborted = controller.signal.aborted
     sendJson(response, aborted ? 504 : 502, {
@@ -199,25 +254,77 @@ async function handleRequest(ctx, request, response) {
   }
 }
 
+/** 连接测试：用极短请求验证 Base URL / Key / 模型是否可用。 */
+async function handleTestModel(request, response) {
+  if (!isLoopback(request)) {
+    sendJson(response, 403, { ok: false, error: 'forbidden' })
+    return
+  }
+  if (request.method !== 'POST') {
+    sendJson(response, 405, { ok: false, error: 'only POST' })
+    return
+  }
+
+  let body
+  try {
+    body = await readJsonBody(request)
+  } catch {
+    sendJson(response, 422, { ok: false, error: '请求体不是有效 JSON' })
+    return
+  }
+
+  const record = body && typeof body === 'object' ? body : {}
+  const config = normalizePolishModel(record.model)
+  if (!isCustomModelReady(config)) {
+    sendJson(response, 200, { ok: false, elapsedMs: 0, model: config.model, error: '请先填写 Base URL、API Key 与模型名' })
+    return
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS)
+  const started = Date.now()
+  try {
+    await callCustomModel(config, 'ping', controller.signal)
+    sendJson(response, 200, { ok: true, elapsedMs: Date.now() - started, model: config.model, error: null })
+  } catch (error) {
+    const aborted = controller.signal.aborted
+    const message = aborted
+      ? '连接超时（10 秒）'
+      : (error && error.message ? error.message : String(error))
+    sendJson(response, 200, { ok: false, elapsedMs: Date.now() - started, model: config.model, error: message })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function apply(ctx) {
   ctx.inject(['webServer'], (routeCtx) => {
     const webserver = routeCtx.get('webServer')
     if (!webserver || typeof webserver.register !== 'function') return
     routeCtx.effect(() => {
-      const dispose = webserver.register({
+      const disposePolish = webserver.register({
         kind: 'exact',
         path: POLISH_PATH,
         handler: (request, response) => {
           void handleRequest(ctx, request, response)
         },
       })
+      const disposeTest = webserver.register({
+        kind: 'exact',
+        path: TEST_PATH,
+        handler: (request, response) => {
+          void handleTestModel(request, response)
+        },
+      })
       return () => {
-        try {
-          if (typeof dispose === 'function') dispose()
-        } catch {
-          // 已随服务销毁
+        for (const dispose of [disposePolish, disposeTest]) {
+          try {
+            if (typeof dispose === 'function') dispose()
+          } catch {
+            // 已随服务销毁
+          }
         }
       }
-    }, 'next-step: polish route')
+    }, 'next-step: polish routes')
   })
 }
