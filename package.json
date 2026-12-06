@@ -1,6 +1,6 @@
 {
   "name": "dsh-next-step-suggest",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Turns the next-step suggestion at the end of each completed answer into a ready-to-send composer message: Enter to send, Esc to dismiss, optional model polish, per-session settings. · 每轮回答结束后提取「下一步」建议并填入输入框，回车即发送、Esc 忽略，可选润色与会话级设置。",
   "license": "MIT",

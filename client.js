@@ -1346,9 +1346,10 @@ function DockInner(props) {
   }, [pending, preferences.escDismiss, inputActions])
 
   // 手动触发：点击工具栏图标时，强制从最近一条回答里提取一次建议。
-  const lastManualRef = useRef(0)
+  // 基线取当前信号版本，避免组件重新挂载（刷新/切换会话/HMR）时重放上一次点击。
+  const lastManualRef = useRef(manualTrigger)
   useEffect(() => {
-    if (manualTrigger === 0 || manualTrigger === lastManualRef.current) return undefined
+    if (manualTrigger === lastManualRef.current) return undefined
     lastManualRef.current = manualTrigger
 
     const node = findLastAssistant(nodes)
