@@ -5,23 +5,28 @@
 import {
   POLISH_SYSTEM_PROMPT,
   JUDGE_SYSTEM_PROMPT,
+  EXTRACT_SYSTEM_PROMPT,
   buildOpenAIRequestBody,
   frameJudgeInput,
   framePolishInput,
+  frameExtractInput,
   isCustomModelReady,
   normalizeBaseURL,
   normalizePolishedText,
   normalizePolishModel,
   parseJudgeVerdict,
+  parseExtractedSuggestion,
 } from './src/core.mjs'
 
 const POLISH_PATH = '/next-step/polish'
 const TEST_PATH = '/next-step/test-model'
 const JUDGE_PATH = '/next-step/judge'
+const EXTRACT_PATH = '/next-step/extract'
 const MAX_BODY_BYTES = 16 * 1024
 const TIMEOUT_MS = 15_000
 const TEST_TIMEOUT_MS = 10_000
 const JUDGE_TIMEOUT_MS = 8_000
+const EXTRACT_TIMEOUT_MS = 8_000
 const MAX_TOKENS = 256
 const TEMPERATURE = 0.2
 
@@ -384,6 +389,71 @@ async function handleJudge(ctx, request, response) {
   }
 }
 
+/** 手动触发的 LLM 提炼兜底：从最后一段里提炼下一步行动建议。 */
+async function handleExtract(ctx, request, response) {
+  if (!isLoopback(request)) {
+    sendJson(response, 403, { ok: false, message: 'forbidden' })
+    return
+  }
+  if (request.method !== 'POST') {
+    sendJson(response, 405, { ok: false, message: 'only POST' })
+    return
+  }
+
+  let body
+  try {
+    body = await readJsonBody(request)
+  } catch {
+    sendJson(response, 422, { ok: false, message: '请求体不是有效 JSON' })
+    return
+  }
+
+  const record = body && typeof body === 'object' ? body : {}
+  const text = typeof record.text === 'string' ? record.text.trim() : ''
+  if (text === '') {
+    sendJson(response, 422, { ok: false, message: '缺少待提炼文本' })
+    return
+  }
+
+  const sessionId = typeof record.sessionId === 'string' ? record.sessionId : undefined
+  const modelConfig = normalizePolishModel(record.model)
+  const customReady = isCustomModelReady(modelConfig)
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), EXTRACT_TIMEOUT_MS)
+  const options = { system: EXTRACT_SYSTEM_PROMPT, frame: frameExtractInput, raw: true }
+
+  try {
+    let rawText = ''
+    if (customReady) {
+      rawText = await callCustomModel(modelConfig, text, controller.signal, options)
+    } else {
+      const route = sessionRouteOf(ctx, sessionId) || defaultRouteOf(ctx)
+      if (!route) {
+        sendJson(response, 503, { ok: false, message: '未配置可用模型' })
+        return
+      }
+      const llm = ctx.get('llm')
+      if (!llm || typeof llm.stream !== 'function') {
+        sendJson(response, 503, { ok: false, message: 'LLM 服务不可用' })
+        return
+      }
+      rawText = await streamPolishedText(llm, route, text, controller.signal, options)
+    }
+
+    const suggestion = parseExtractedSuggestion(rawText)
+    sendJson(response, 200, { ok: true, suggestion })
+  } catch (error) {
+    const aborted = controller.signal.aborted
+    sendJson(response, 200, {
+      ok: false,
+      message: aborted ? '提炼超时' : `提炼失败：${error && error.message ? error.message : String(error)}`,
+    })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function apply(ctx) {
   ctx.inject(['webServer'], (routeCtx) => {
     const webserver = routeCtx.get('webServer')
@@ -410,8 +480,15 @@ export function apply(ctx) {
           void handleJudge(ctx, request, response)
         },
       })
+      const disposeExtract = webserver.register({
+        kind: 'exact',
+        path: EXTRACT_PATH,
+        handler: (request, response) => {
+          void handleExtract(ctx, request, response)
+        },
+      })
       return () => {
-        for (const dispose of [disposePolish, disposeTest, disposeJudge]) {
+        for (const dispose of [disposePolish, disposeTest, disposeJudge, disposeExtract]) {
           try {
             if (typeof dispose === 'function') dispose()
           } catch {

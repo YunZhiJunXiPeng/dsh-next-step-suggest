@@ -10,6 +10,7 @@ Turns the "next step" suggestion at the end of each completed answer into a read
 - **Esc**: dismiss the filled suggestion with one keystroke; an edited draft is preserved.
 - Optional **polish**: rewrites the suggestion into a direct instruction. Off by default, costs tokens, and falls back to the original text on failure or timeout.
 - **Actionability filter**: a model first decides whether the candidate is a real next-step action for DSH. Chit-chat like "还有问题告诉我" is silently dropped (nothing filled, no bar). On judge failure the original behaviour is kept. On by default, costs tokens, can be turned off.
+- **Manual LLM extraction fallback**: when keyword extraction finds nothing and the user clicks the toolbar icon, a model reads the answer's last paragraph and tries to extract an actionable next step. Off for automatic runs, on by default, costs tokens.
 - **Configurable polish model**: use the host's current model (default) or a custom OpenAI-compatible endpoint with your own Base URL, API key and model name, plus a "Test connection" button.
 - **Per-session settings**: a global default plus optional overrides for individual conversations.
 
@@ -28,6 +29,7 @@ Preferences are stored under `localStorage['dsh.next-step-suggest']`:
     "escDismiss": true,
     "polish": false,
     "judge": true,
+    "llmExtract": true,
     "model": { "mode": "host", "baseURL": "", "apiKey": "", "model": "" }
   },
   "sessions": { "<session-id>": { "polish": true } }
@@ -42,6 +44,7 @@ Preferences are stored under `localStorage['dsh.next-step-suggest']`:
 - `escDismiss`: set to `false` to hand Esc back to the host.
 - `polish`: set to `true` to rewrite the suggestion before filling.
 - `judge`: `true` (default) makes a model check whether the candidate is a real next-step action; non-actions are silently dropped. Judge failures fall back to the original behaviour. Set `false` to disable (costs tokens).
+- `llmExtract`: `true` (default) lets a model extract a next step from the last paragraph when keyword extraction finds nothing and the user clicks the toolbar icon. Set `false` to disable (costs tokens).
 - `model`: polish model. `mode: "host"` uses the host's current model; `mode: "custom"` uses `baseURL` + `apiKey` + `model` against an OpenAI-compatible `/chat/completions` endpoint. The API key stays local and is masked in the UI.
 
 ## Scope

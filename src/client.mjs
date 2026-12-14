@@ -247,6 +247,28 @@ async function requestJudge(text, sessionId, signal, model) {
   return data.actionable
 }
 
+/** 请求宿主用大模型从最后一段提炼下一步建议；返回 string | null；失败抛出可读错误。 */
+async function requestExtract(text, sessionId, signal, model) {
+  const response = await fetch('/next-step/extract', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text, sessionId, model }),
+    signal,
+  })
+  let data = null
+  try {
+    data = await response.json()
+  } catch {
+    data = null
+  }
+  if (!response.ok || !data || data.ok !== true) {
+    throw new Error((data && data.message) || `提炼失败（HTTP ${response.status}）`)
+  }
+  return typeof data.suggestion === 'string' && data.suggestion.trim() !== ''
+    ? data.suggestion.trim()
+    : null
+}
+
 /** 设置面板：开关、模式、关键词、长度上限。 */
 function SettingsPanel(props) {
   const { preferences, sessionScoped, canScopeSession, onSave, onClearOverride, onClose } = props
@@ -257,6 +279,7 @@ function SettingsPanel(props) {
   const [escDismiss, setEscDismiss] = useState(preferences.escDismiss)
   const [polish, setPolish] = useState(preferences.polish)
   const [judge, setJudge] = useState(preferences.judge)
+  const [llmExtract, setLlmExtract] = useState(preferences.llmExtract)
   const [patterns, setPatterns] = useState(preferences.patterns.join('，'))
   const [onlySession, setOnlySession] = useState(sessionScoped)
   const [modelMode, setModelMode] = useState(preferences.model.mode)
@@ -302,6 +325,7 @@ function SettingsPanel(props) {
       escDismiss,
       polish,
       judge,
+      llmExtract,
       patterns: patternList,
       model: { mode: modelMode, baseURL, apiKey, model: modelName },
     }, onlySession && canScopeSession ? 'session' : 'global')
@@ -349,6 +373,16 @@ function SettingsPanel(props) {
         onChange: (event) => setJudge(event.target.checked),
       }),
       h('span', null, '智能过滤非行动话术（大模型判断，会消耗 token）'),
+    ),
+    h(
+      'label',
+      { className: 'dss-row' },
+      h('input', {
+        type: 'checkbox',
+        checked: llmExtract,
+        onChange: (event) => setLlmExtract(event.target.checked),
+      }),
+      h('span', null, '手动点击时用大模型提炼最后一段（会消耗 token）'),
     ),
     h(
       'label',
@@ -759,30 +793,17 @@ function DockInner(props) {
     } catch {
       result = null
     }
-    if (!result) {
-      setPending({
-        seq: node.seq,
-        turn: node.turn,
-        text: '',
-        summary: '',
-        notice: '最近一条回答里没有找到「下一步」建议',
-        filled: false,
-      })
-      return undefined
-    }
 
-    handledSeqRef.current = Math.max(handledSeqRef.current, node.seq)
-    const entry = { seq: node.seq, turn: node.turn, text: result.text }
-
-    const continueFlow = () => {
+    // 把建议写入（可选先润色）。
+    const fillOrPolish = (entry, suggestionText) => {
       if (!preferences.polish) {
-        fillEntry(entry, result.text, {})
+        fillEntry(entry, suggestionText, {})
         return
       }
       const controller = new AbortController()
       polishAbortRef.current = controller
-      setPending({ ...entry, summary: suggestionSummary(result.text), phase: 'polishing' })
-      requestPolish(result.text, sessionId, controller.signal, preferences.model)
+      setPending({ ...entry, summary: suggestionSummary(suggestionText), phase: 'polishing' })
+      requestPolish(suggestionText, sessionId, controller.signal, preferences.model)
         .then((polished) => {
           if (controller.signal.aborted) return
           polishAbortRef.current = null
@@ -791,12 +812,72 @@ function DockInner(props) {
         .catch(() => {
           if (controller.signal.aborted) return
           polishAbortRef.current = null
-          fillEntry(entry, result.text, { polished: false, polishFailed: true })
+          fillEntry(entry, suggestionText, { polished: false, polishFailed: true })
         })
     }
 
+    if (!result) {
+      // 008：关键字无结果时，手动触发用大模型提炼最后一段。
+      const paragraph = lastParagraph(assistantText(node))
+      if (preferences.llmExtract === false || !paragraph) {
+        setPending({
+          seq: node.seq,
+          turn: node.turn,
+          text: '',
+          summary: '',
+          notice: '最近一条回答里没有找到「下一步」建议',
+          filled: false,
+        })
+        return undefined
+      }
+      const extractController = new AbortController()
+      polishAbortRef.current = extractController
+      setPending({
+        seq: node.seq,
+        turn: node.turn,
+        text: '',
+        summary: '',
+        phase: 'extracting',
+        filled: false,
+      })
+      requestExtract(paragraph, sessionId, extractController.signal, preferences.model)
+        .then((suggestion) => {
+          if (extractController.signal.aborted) return
+          polishAbortRef.current = null
+          if (!suggestion) {
+            setPending({
+              seq: node.seq,
+              turn: node.turn,
+              text: '',
+              summary: '',
+              notice: '最近一条回答里没有找到「下一步」建议',
+              filled: false,
+            })
+            return
+          }
+          handledSeqRef.current = Math.max(handledSeqRef.current, node.seq)
+          fillOrPolish({ seq: node.seq, turn: node.turn, text: suggestion }, suggestion)
+        })
+        .catch(() => {
+          if (extractController.signal.aborted) return
+          polishAbortRef.current = null
+          setPending({
+            seq: node.seq,
+            turn: node.turn,
+            text: '',
+            summary: '',
+            notice: '最近一条回答里没有找到「下一步」建议',
+            filled: false,
+          })
+        })
+      return undefined
+    }
+
+    handledSeqRef.current = Math.max(handledSeqRef.current, node.seq)
+    const entry = { seq: node.seq, turn: node.turn, text: result.text }
+
     if (preferences.judge === false) {
-      continueFlow()
+      fillOrPolish(entry, result.text)
       return undefined
     }
     const judgeController = new AbortController()
@@ -810,12 +891,12 @@ function DockInner(props) {
           setPending(null)
           return
         }
-        continueFlow()
+        fillOrPolish(entry, result.text)
       })
       .catch(() => {
         if (judgeController.signal.aborted) return
         polishAbortRef.current = null
-        continueFlow()
+        fillOrPolish(entry, result.text)
       })
     return undefined
   }, [manualTrigger, nodes, preferences, sessionId, fillEntry])
@@ -830,13 +911,15 @@ function DockInner(props) {
 
   const judging = pending ? pending.phase === 'judging' : false
   const polishing = pending ? pending.phase === 'polishing' : false
+  const extracting = pending ? pending.phase === 'extracting' : false
   const badge = pending
-    ? (judging || polishing ? '⏳' : pending.notice ? '·' : pending.filled ? '✓' : '💡')
+    ? (judging || polishing || extracting ? '⏳' : pending.notice ? '·' : pending.filled ? '✓' : '💡')
     : ''
   let headline = ''
   if (pending) {
     if (pending.notice) headline = pending.notice
     else if (judging) headline = '正在判断下一步建议…'
+    else if (extracting) headline = '正在提炼最后一段…'
     else if (polishing) headline = '正在润色下一步建议…'
     else if (pending.polishFailed) headline = '建议已填入（润色未完成，已使用原文） · '
     else if (pending.polished) headline = '已润色的建议已填入 · '
@@ -865,6 +948,7 @@ function DockInner(props) {
           !pending.filled
             && !polishing
             && !judging
+            && !extracting
             && !pending.notice
             && h('button', { type: 'button', className: 'dss-btn dss-btn-primary', onClick: handleFill }, '填入'),
           h('button', { type: 'button', className: 'dss-btn', onClick: handleIgnore }, polishing ? '取消' : '忽略'),

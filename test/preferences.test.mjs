@@ -88,6 +88,7 @@ test('P-7 保存后可读回', () => {
     escDismiss: false,
     polish: true,
     judge: true,
+    llmExtract: true,
     model: { mode: 'host', baseURL: '', apiKey: '', model: '' },
   }
   assert.equal(savePreferences(store, preferences), true)
