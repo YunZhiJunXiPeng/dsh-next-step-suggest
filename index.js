@@ -4,19 +4,24 @@
  */
 import {
   POLISH_SYSTEM_PROMPT,
+  JUDGE_SYSTEM_PROMPT,
   buildOpenAIRequestBody,
+  frameJudgeInput,
   framePolishInput,
   isCustomModelReady,
   normalizeBaseURL,
   normalizePolishedText,
   normalizePolishModel,
+  parseJudgeVerdict,
 } from './src/core.mjs'
 
 const POLISH_PATH = '/next-step/polish'
 const TEST_PATH = '/next-step/test-model'
+const JUDGE_PATH = '/next-step/judge'
 const MAX_BODY_BYTES = 16 * 1024
 const TIMEOUT_MS = 15_000
 const TEST_TIMEOUT_MS = 10_000
+const JUDGE_TIMEOUT_MS = 8_000
 const MAX_TOKENS = 256
 const TEMPERATURE = 0.2
 
@@ -37,16 +42,27 @@ function errorMessageForStatus(status) {
 }
 
 /** 直接调用 OpenAI 兼容接口（自定义模型模式）。 */
-async function callCustomModel(config, text, signal) {
+async function callCustomModel(config, text, signal, options = {}) {
   const url = normalizeBaseURL(config.baseURL)
   if (!url) throw new Error('Base URL 无效，请填写 http(s) 地址')
+  const system = options.system || POLISH_SYSTEM_PROMPT
+  const userText = options.frame ? options.frame(text) : framePolishInput(text)
+  const payload = {
+    model: config.model,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: userText },
+    ],
+    temperature: TEMPERATURE,
+    max_tokens: options.maxTokens || MAX_TOKENS,
+  }
   const response = await fetch(url, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${config.apiKey}`,
     },
-    body: JSON.stringify(buildOpenAIRequestBody(config.model, POLISH_SYSTEM_PROMPT, text)),
+    body: JSON.stringify(payload),
     signal,
   })
   if (!response.ok) throw new Error(errorMessageForStatus(response.status))
@@ -133,8 +149,10 @@ function defaultRouteOf(ctx) {
 }
 
 /** 调模型并把流式结果收敛成最终文本。 */
-async function streamPolishedText(llm, route, text, signal) {
-  const messages = [{ role: 'user', content: [{ type: 'text', text: framePolishInput(text) }] }]
+async function streamPolishedText(llm, route, text, signal, options = {}) {
+  const system = options.system || POLISH_SYSTEM_PROMPT
+  const userText = options.frame ? options.frame(text) : framePolishInput(text)
+  const messages = [{ role: 'user', content: [{ type: 'text', text: userText }] }]
   let assembler = null
   try {
     const module = await import('@deepseek-ai/dsh-llm')
@@ -147,10 +165,10 @@ async function streamPolishedText(llm, route, text, signal) {
   for await (const chunk of llm.stream({
     provider: route.provider,
     model: route.model,
-    system: POLISH_SYSTEM_PROMPT,
+    system,
     messages,
     temperature: TEMPERATURE,
-    maxTokens: MAX_TOKENS,
+    maxTokens: options.maxTokens || MAX_TOKENS,
     signal,
   })) {
     if (assembler) {
@@ -172,7 +190,7 @@ async function streamPolishedText(llm, route, text, signal) {
       .map((block) => block.text)
       .join('\n')
   }
-  return normalizePolishedText(collected)
+  return options.raw ? collected : normalizePolishedText(collected)
 }
 
 async function handleRequest(ctx, request, response) {
@@ -297,6 +315,75 @@ async function handleTestModel(request, response) {
   }
 }
 
+/** 可执行性判断：调用模型判断候选是否为可执行的下一步行动指令。 */
+async function handleJudge(ctx, request, response) {
+  if (!isLoopback(request)) {
+    sendJson(response, 403, { ok: false, message: 'forbidden' })
+    return
+  }
+  if (request.method !== 'POST') {
+    sendJson(response, 405, { ok: false, message: 'only POST' })
+    return
+  }
+
+  let body
+  try {
+    body = await readJsonBody(request)
+  } catch {
+    sendJson(response, 422, { ok: false, message: '请求体不是有效 JSON' })
+    return
+  }
+
+  const record = body && typeof body === 'object' ? body : {}
+  const text = typeof record.text === 'string' ? record.text.trim() : ''
+  if (text === '') {
+    sendJson(response, 422, { ok: false, message: '缺少待判断文本' })
+    return
+  }
+
+  const sessionId = typeof record.sessionId === 'string' ? record.sessionId : undefined
+  const modelConfig = normalizePolishModel(record.model)
+  const customReady = isCustomModelReady(modelConfig)
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), JUDGE_TIMEOUT_MS)
+  const options = { system: JUDGE_SYSTEM_PROMPT, frame: frameJudgeInput, raw: true, maxTokens: 64 }
+
+  try {
+    let rawText = ''
+    if (customReady) {
+      rawText = await callCustomModel(modelConfig, text, controller.signal, options)
+    } else {
+      const route = sessionRouteOf(ctx, sessionId) || defaultRouteOf(ctx)
+      if (!route) {
+        sendJson(response, 503, { ok: false, message: '未配置可用模型' })
+        return
+      }
+      const llm = ctx.get('llm')
+      if (!llm || typeof llm.stream !== 'function') {
+        sendJson(response, 503, { ok: false, message: 'LLM 服务不可用' })
+        return
+      }
+      rawText = await streamPolishedText(llm, route, text, controller.signal, options)
+    }
+
+    const actionable = parseJudgeVerdict(rawText)
+    if (actionable === null) {
+      sendJson(response, 200, { ok: false, message: '判断结果无法解析' })
+      return
+    }
+    sendJson(response, 200, { ok: true, actionable })
+  } catch (error) {
+    const aborted = controller.signal.aborted
+    sendJson(response, 200, {
+      ok: false,
+      message: aborted ? '判断超时' : `判断失败：${error && error.message ? error.message : String(error)}`,
+    })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function apply(ctx) {
   ctx.inject(['webServer'], (routeCtx) => {
     const webserver = routeCtx.get('webServer')
@@ -316,8 +403,15 @@ export function apply(ctx) {
           void handleTestModel(request, response)
         },
       })
+      const disposeJudge = webserver.register({
+        kind: 'exact',
+        path: JUDGE_PATH,
+        handler: (request, response) => {
+          void handleJudge(ctx, request, response)
+        },
+      })
       return () => {
-        for (const dispose of [disposePolish, disposeTest]) {
+        for (const dispose of [disposePolish, disposeTest, disposeJudge]) {
           try {
             if (typeof dispose === 'function') dispose()
           } catch {
