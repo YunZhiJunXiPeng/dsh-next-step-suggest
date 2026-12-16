@@ -5,11 +5,13 @@ import {
   DEFAULT_POLISH_MODEL,
   POLISH_MODEL_EXAMPLES,
   buildOpenAIRequestBody,
+  isAliyunEndpoint,
   isCustomModelReady,
   maskSecret,
   normalizeBaseURL,
   normalizeBaseURLInput,
   normalizePolishModel,
+  shouldDisableThinking,
 } from '../src/core.mjs'
 
 test('M-1 默认配置跟随宿主模型', () => {
@@ -73,4 +75,18 @@ test('M-7 请求体包含模型、系统与用户消息', () => {
 test('M-8 提供经济型模型示例', () => {
   assert.ok(POLISH_MODEL_EXAMPLES.length >= 3)
   assert.ok(POLISH_MODEL_EXAMPLES.includes('deepseek-chat'))
+})
+
+test('M-9 百炼 Qwen3 模型自动关闭思考', () => {
+  assert.equal(isAliyunEndpoint('https://dashscope.aliyuncs.com/compatible-mode/v1'), true)
+  assert.equal(isAliyunEndpoint('https://maas.qianwenaiapi.com/compatible-mode/v1'), true)
+  assert.equal(isAliyunEndpoint('https://api.deepseek.com/v1'), false)
+  assert.equal(isAliyunEndpoint(''), false)
+  assert.equal(isAliyunEndpoint('not a url'), false)
+  assert.equal(shouldDisableThinking('https://maas.qianwenaiapi.com/compatible-mode/v1', 'qwen3.7-flash'), true)
+  assert.equal(shouldDisableThinking('https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3.8-max'), true)
+  assert.equal(shouldDisableThinking('https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3'), true)
+  assert.equal(shouldDisableThinking('https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-turbo'), false)
+  assert.equal(shouldDisableThinking('https://api.deepseek.com/v1', 'qwen3.7-flash'), false)
+  assert.equal(shouldDisableThinking('not a url', 'qwen3.7-flash'), false)
 })

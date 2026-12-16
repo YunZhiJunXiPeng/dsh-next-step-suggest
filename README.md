@@ -17,7 +17,7 @@ dsh plugin --profile <你的 profile> add github:YunZhiJunXiPeng/dsh-next-step-s
 ## 开发
 
 ```powershell
-node --test        # 运行纯函数单测（95 个用例）
+node --test        # 运行单测（98 个用例）
 node build.mjs     # 由 src/ 重新生成 client.js
 ```
 

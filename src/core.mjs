@@ -193,6 +193,35 @@ export function normalizeBaseURL(value) {
 }
 
 /**
+ * 判断 Base URL 是否属于阿里云百炼（DashScope / MaaS）端点。
+ * @param {unknown} value - 用户填写的 Base URL。
+ * @returns {boolean} 是否阿里云百炼端点；无效地址返回 false。
+ */
+export function isAliyunEndpoint(value) {
+  const base = normalizeBaseURLInput(value)
+  if (base === '') return false
+  try {
+    const host = new URL(base).hostname.toLowerCase()
+    return host === 'aliyuncs.com' || host.endsWith('.aliyuncs.com')
+      || host === 'qianwenaiapi.com' || host.endsWith('.qianwenaiapi.com')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 阿里云百炼的 Qwen3 系列默认开启思考模式，润色/判断/测试连接这类短请求
+ * 会产生大量推理 token 而超时，需要在请求体显式关闭；其它端点与模型保持原样。
+ * @param {unknown} value - 用户填写的 Base URL。
+ * @param {unknown} model - 模型名。
+ * @returns {boolean} 是否需要附加 enable_thinking: false。
+ */
+export function shouldDisableThinking(value, model) {
+  if (!isAliyunEndpoint(value)) return false
+  return /^qwen3(?:[.-]|$)/iu.test(String(model || '').trim())
+}
+
+/**
  * 掩码显示密钥：保留前 4 与后 4 字符。
  * @param {unknown} value - 原始密钥。
  * @returns {string} 掩码文本。

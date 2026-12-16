@@ -11,7 +11,7 @@ Turns the "next step" suggestion at the end of each completed answer into a read
 - Optional **polish**: rewrites the suggestion into a direct instruction. Off by default, costs tokens, and falls back to the original text on failure or timeout.
 - **Actionability filter**: a model first decides whether the candidate is a real next-step action for DSH. Chit-chat like "还有问题告诉我" is silently dropped (nothing filled, no bar). On judge failure the original behaviour is kept. On by default, costs tokens, can be turned off.
 - **Manual LLM extraction fallback**: when keyword extraction finds nothing and the user clicks the toolbar icon, a model reads the answer's last paragraph and tries to extract an actionable next step. Off for automatic runs, on by default, costs tokens.
-- **Configurable polish model**: use the host's current model (default) or a custom OpenAI-compatible endpoint with your own Base URL, API key and model name, plus a "Test connection" button.
+- **Configurable polish model**: use the host's current model (default) or a custom OpenAI-compatible endpoint with your own Base URL, API key and model name, plus a "Test connection" button. For Alibaba Cloud DashScope / MaaS endpoints with Qwen3-series models, the plugin automatically sends `enable_thinking: false` so short requests do not time out while the model is reasoning; other endpoints and models are unaffected.
 - **Per-session settings**: a global default plus optional overrides for individual conversations.
 
 ## Configuration

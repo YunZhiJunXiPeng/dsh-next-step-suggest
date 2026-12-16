@@ -16,6 +16,7 @@ import {
   normalizePolishModel,
   parseJudgeVerdict,
   parseExtractedSuggestion,
+  shouldDisableThinking,
 } from './src/core.mjs'
 
 const POLISH_PATH = '/next-step/polish'
@@ -47,7 +48,7 @@ function errorMessageForStatus(status) {
 }
 
 /** 直接调用 OpenAI 兼容接口（自定义模型模式）。 */
-async function callCustomModel(config, text, signal, options = {}) {
+export async function callCustomModel(config, text, signal, options = {}) {
   const url = normalizeBaseURL(config.baseURL)
   if (!url) throw new Error('Base URL 无效，请填写 http(s) 地址')
   const system = options.system || POLISH_SYSTEM_PROMPT
@@ -61,6 +62,7 @@ async function callCustomModel(config, text, signal, options = {}) {
     temperature: TEMPERATURE,
     max_tokens: options.maxTokens || MAX_TOKENS,
   }
+  if (shouldDisableThinking(url, config.model)) payload.enable_thinking = false
   const response = await fetch(url, {
     method: 'POST',
     headers: {
