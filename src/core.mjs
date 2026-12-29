@@ -441,15 +441,66 @@ export function assistantText(node) {
 }
 
 /**
+ * 按新版 ChatSnapshot 的可见顺序读取节点。
+ * DSH 0.3.0-rc.2 起移除了 ChatSnapshot.legacy，改为 order + 按键索引的 nodes store。
+ * @param {{ order?: readonly string[], nodes?: { get?: (key: string) => unknown } } | null | undefined} chat - Chat 视图快照。
+ * @returns {object[]} 可见节点列表。
+ */
+export function visibleChatNodes(chat) {
+  if (!chat || !Array.isArray(chat.order) || !chat.nodes || typeof chat.nodes.get !== 'function') return []
+  const nodes = []
+  for (const key of chat.order) {
+    try {
+      const node = chat.nodes.get(key)
+      if (node) nodes.push(node)
+    } catch {
+      // 单个节点读取失败不应影响其他行。
+    }
+  }
+  return nodes
+}
+
+/**
+ * 把新版 assistant-step 节点规范成插件内部使用的助手条目。
+ * 只接受已正常结束（settled）且未中断的回答；运行中的流式片段不参与建议提取。
+ * @param {unknown} node - Chat 视图节点。
+ * @returns {{ kind: 'assistant', seq: number, turn: number, blocks: readonly object[] } | null} 规范化条目或 null。
+ */
+export function normalizeAssistantNode(node) {
+  if (!node || typeof node !== 'object' || node.kind !== 'assistant-step') return null
+  const data = node.data
+  if (!data || data.status !== 'settled' || !Array.isArray(data.blocks)) return null
+  if (typeof data.turn !== 'number' || !Number.isFinite(data.turn)) return null
+  if (data.finalNode && data.finalNode.interrupted === true) return null
+  const seq = data.finalNode && typeof data.finalNode.seq === 'number' && Number.isFinite(data.finalNode.seq)
+    ? data.finalNode.seq
+    : node.anchorSeq
+  if (typeof seq !== 'number' || !Number.isFinite(seq)) return null
+  return {
+    kind: 'assistant',
+    seq,
+    turn: data.turn,
+    blocks: data.blocks,
+  }
+}
+
+/**
  * 在会话节点中找最后一条非中断的 assistant 节点。
- * @param {readonly { kind?: string, interrupted?: boolean }[] | null | undefined} nodes - 会话节点。
+ * 兼容新版 assistant-step 节点与旧版 assistant 形态，供纯函数测试与降级使用。
+ * @param {readonly object[] | null | undefined} nodes - 会话节点。
  * @returns {object | null} 节点或 null。
  */
 export function findLastAssistant(nodes) {
   if (!Array.isArray(nodes)) return null
   for (let index = nodes.length - 1; index >= 0; index -= 1) {
     const node = nodes[index]
-    if (node && node.kind === 'assistant' && node.interrupted !== true) return node
+    if (!node) continue
+    if (node.kind === 'assistant-step') {
+      const assistant = normalizeAssistantNode(node)
+      if (assistant) return assistant
+      continue
+    }
+    if (node.kind === 'assistant' && node.interrupted !== true) return node
   }
   return null
 }

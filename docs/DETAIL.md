@@ -69,6 +69,7 @@
 
 ## 实现说明
 
-- `src/core.mjs`：纯函数（提取、偏好合并），可用 `node --test` 单测。
+- 兼容性：要求 DSH `^0.4.0-rc.2`（顶层 `engines.dsh`）；已在 0.4.0-rc.2 桌面版实机验证自动填入、模型判断/润色与 Esc 清理。
+- `src/core.mjs`：纯函数（提取、偏好合并、新版 Chat 节点适配），可用 `node --test` 单测。`visibleChatNodes()` 按 `ChatSnapshot.order` 用 `nodes.get(key)` 取可见节点；`normalizeAssistantNode()` 只接受 `kind: 'assistant-step'` 且 `data.status: 'settled'`、未中断的回答，并适配 `data.blocks`、`data.turn` 与 `finalNode.seq`。
 - `src/client.mjs`：浏览器端组件与插槽注册。
 - `client.js`：由 `node build.mjs` 拼接生成的产物，安装时加载的就是它。

@@ -55,3 +55,9 @@ test('K-6 locale 提供中英文标题与详情文档', () => {
     assert.ok(existsSync(new URL(expectedDetail[locale], root)), `缺少详情文档 ${expectedDetail[locale]}`)
   }
 })
+
+test('K-7 顶层 engines.dsh 声明匹配当前 DSH 0.4.0-rc.2', () => {
+  assert.equal(manifest.engines && manifest.engines.dsh, '^0.4.0-rc.2')
+  assert.equal(manifest.dsh.engines, undefined)
+  assert.equal(manifest.peerDependencies['@deepseek-ai/dsh-llm'], '^0.4.0-rc.2')
+})

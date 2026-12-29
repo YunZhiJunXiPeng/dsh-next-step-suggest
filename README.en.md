@@ -2,6 +2,11 @@
 
 A DeepSeek Harness plugin that turns the "next step" suggestion at the end of each completed answer into a ready-to-send message in the composer: press Enter to send it, or Esc to dismiss it.
 
+## Compatibility
+
+- Adapted for DSH `0.4.0-rc.2` (`engines.dsh: ^0.4.0-rc.2`) and verified in the desktop app.
+- Reads `assistant-step` nodes through the new `ChatSnapshot.order` + `nodes.get(key)` API instead of the removed `ChatSnapshot.legacy`.
+
 ## Features
 
 - Extracts the suggestion from a heading such as `## Next steps` / `## 下一步` / `**接下来**`.
@@ -19,7 +24,7 @@ In DSH Desktop: **Plugins → Add plugin → select this directory**, or install
 ## Development
 
 ```powershell
-node --test        # 68 unit tests
+node --test        # 105 unit and contract tests
 node build.mjs     # rebuild client.js from src/
 ```
 

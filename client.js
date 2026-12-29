@@ -197,6 +197,35 @@ function normalizeBaseURL(value) {
 }
 
 /**
+ * 判断 Base URL 是否属于阿里云百炼（DashScope / MaaS）端点。
+ * @param {unknown} value - 用户填写的 Base URL。
+ * @returns {boolean} 是否阿里云百炼端点；无效地址返回 false。
+ */
+function isAliyunEndpoint(value) {
+  const base = normalizeBaseURLInput(value)
+  if (base === '') return false
+  try {
+    const host = new URL(base).hostname.toLowerCase()
+    return host === 'aliyuncs.com' || host.endsWith('.aliyuncs.com')
+      || host === 'qianwenaiapi.com' || host.endsWith('.qianwenaiapi.com')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 阿里云百炼的 Qwen3 系列默认开启思考模式，润色/判断/测试连接这类短请求
+ * 会产生大量推理 token 而超时，需要在请求体显式关闭；其它端点与模型保持原样。
+ * @param {unknown} value - 用户填写的 Base URL。
+ * @param {unknown} model - 模型名。
+ * @returns {boolean} 是否需要附加 enable_thinking: false。
+ */
+function shouldDisableThinking(value, model) {
+  if (!isAliyunEndpoint(value)) return false
+  return /^qwen3(?:[.-]|$)/iu.test(String(model || '').trim())
+}
+
+/**
  * 掩码显示密钥：保留前 4 与后 4 字符。
  * @param {unknown} value - 原始密钥。
  * @returns {string} 掩码文本。
@@ -416,15 +445,66 @@ function assistantText(node) {
 }
 
 /**
+ * 按新版 ChatSnapshot 的可见顺序读取节点。
+ * DSH 0.3.0-rc.2 起移除了 ChatSnapshot.legacy，改为 order + 按键索引的 nodes store。
+ * @param {{ order?: readonly string[], nodes?: { get?: (key: string) => unknown } } | null | undefined} chat - Chat 视图快照。
+ * @returns {object[]} 可见节点列表。
+ */
+function visibleChatNodes(chat) {
+  if (!chat || !Array.isArray(chat.order) || !chat.nodes || typeof chat.nodes.get !== 'function') return []
+  const nodes = []
+  for (const key of chat.order) {
+    try {
+      const node = chat.nodes.get(key)
+      if (node) nodes.push(node)
+    } catch {
+      // 单个节点读取失败不应影响其他行。
+    }
+  }
+  return nodes
+}
+
+/**
+ * 把新版 assistant-step 节点规范成插件内部使用的助手条目。
+ * 只接受已正常结束（settled）且未中断的回答；运行中的流式片段不参与建议提取。
+ * @param {unknown} node - Chat 视图节点。
+ * @returns {{ kind: 'assistant', seq: number, turn: number, blocks: readonly object[] } | null} 规范化条目或 null。
+ */
+function normalizeAssistantNode(node) {
+  if (!node || typeof node !== 'object' || node.kind !== 'assistant-step') return null
+  const data = node.data
+  if (!data || data.status !== 'settled' || !Array.isArray(data.blocks)) return null
+  if (typeof data.turn !== 'number' || !Number.isFinite(data.turn)) return null
+  if (data.finalNode && data.finalNode.interrupted === true) return null
+  const seq = data.finalNode && typeof data.finalNode.seq === 'number' && Number.isFinite(data.finalNode.seq)
+    ? data.finalNode.seq
+    : node.anchorSeq
+  if (typeof seq !== 'number' || !Number.isFinite(seq)) return null
+  return {
+    kind: 'assistant',
+    seq,
+    turn: data.turn,
+    blocks: data.blocks,
+  }
+}
+
+/**
  * 在会话节点中找最后一条非中断的 assistant 节点。
- * @param {readonly { kind?: string, interrupted?: boolean }[] | null | undefined} nodes - 会话节点。
+ * 兼容新版 assistant-step 节点与旧版 assistant 形态，供纯函数测试与降级使用。
+ * @param {readonly object[] | null | undefined} nodes - 会话节点。
  * @returns {object | null} 节点或 null。
  */
 function findLastAssistant(nodes) {
   if (!Array.isArray(nodes)) return null
   for (let index = nodes.length - 1; index >= 0; index -= 1) {
     const node = nodes[index]
-    if (node && node.kind === 'assistant' && node.interrupted !== true) return node
+    if (!node) continue
+    if (node.kind === 'assistant-step') {
+      const assistant = normalizeAssistantNode(node)
+      if (assistant) return assistant
+      continue
+    }
+    if (node.kind === 'assistant' && node.interrupted !== true) return node
   }
   return null
 }
@@ -1312,10 +1392,10 @@ function DockInner(props) {
   const [pending, setPending] = useState(null)
   const manualTrigger = useManualTrigger()
 
-  const nodes = chat && chat.legacy ? chat.legacy.nodes : undefined
   const timeline = chat ? chat.timeline : undefined
 
-  const lastAssistant = useMemo(() => findLastAssistant(nodes), [nodes])
+  // DSH 0.3.0-rc.2 起 ChatSnapshot.legacy 被移除：按 order 读取按键索引的可见节点。
+  const lastAssistant = useMemo(() => findLastAssistant(visibleChatNodes(chat)), [chat])
   const turnClosed = useMemo(() => {
     if (!lastAssistant || !timeline || typeof timeline.turns.get !== 'function') return false
     const turn = timeline.turns.get(lastAssistant.turn)
@@ -1544,7 +1624,7 @@ function DockInner(props) {
     if (manualTrigger === lastManualRef.current) return undefined
     lastManualRef.current = manualTrigger
 
-    const node = findLastAssistant(nodes)
+    const node = lastAssistant
     if (!node) {
       setPending({
         seq: -1,
@@ -1673,7 +1753,7 @@ function DockInner(props) {
         fillOrPolish(entry, result.text)
       })
     return undefined
-  }, [manualTrigger, nodes, preferences, sessionId, fillEntry])
+  }, [manualTrigger, lastAssistant, preferences, sessionId, fillEntry])
 
   const toggleSettings = useCallback(() => {
     settingsStore.set(!settingsStore.get())

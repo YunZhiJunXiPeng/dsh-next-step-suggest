@@ -95,3 +95,8 @@ test('C-4 组件在标准 Props 缺失时安全返回 null', () => {
   assert.equal(dock({}), null)
   assert.equal(dock({ useConversation: () => null }), null)
 })
+
+test('C-5 客户端不再读取已移除的 ChatSnapshot.legacy', () => {
+  assert.equal(source.includes('chat.legacy'), false)
+  assert.equal(source.includes('visibleChatNodes(chat)'), true)
+})

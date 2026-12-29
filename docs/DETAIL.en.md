@@ -51,3 +51,8 @@ Preferences are stored under `localStorage['dsh.next-step-suggest']`:
 
 - Global by default. Tick "仅对当前会话生效" in the settings panel to override one conversation.
 - Overrides are complete snapshots; the global default keeps applying to every other conversation.
+
+## Compatibility and implementation
+
+- Requires DSH `^0.4.0-rc.2` through the top-level `engines.dsh`. Verified on the 0.4.0-rc.2 desktop app for auto-fill, model judge/polish and Esc dismissal.
+- Assistant answers are read from the new `ChatSnapshot.order` / `nodes.get(key)` API. Only settled, non-interrupted `assistant-step` nodes are accepted, using `data.blocks`, `data.turn` and `finalNode.seq`.

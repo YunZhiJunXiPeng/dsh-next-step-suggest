@@ -538,10 +538,10 @@ function DockInner(props) {
   const [pending, setPending] = useState(null)
   const manualTrigger = useManualTrigger()
 
-  const nodes = chat && chat.legacy ? chat.legacy.nodes : undefined
   const timeline = chat ? chat.timeline : undefined
 
-  const lastAssistant = useMemo(() => findLastAssistant(nodes), [nodes])
+  // DSH 0.3.0-rc.2 起 ChatSnapshot.legacy 被移除：按 order 读取按键索引的可见节点。
+  const lastAssistant = useMemo(() => findLastAssistant(visibleChatNodes(chat)), [chat])
   const turnClosed = useMemo(() => {
     if (!lastAssistant || !timeline || typeof timeline.turns.get !== 'function') return false
     const turn = timeline.turns.get(lastAssistant.turn)
@@ -770,7 +770,7 @@ function DockInner(props) {
     if (manualTrigger === lastManualRef.current) return undefined
     lastManualRef.current = manualTrigger
 
-    const node = findLastAssistant(nodes)
+    const node = lastAssistant
     if (!node) {
       setPending({
         seq: -1,
@@ -899,7 +899,7 @@ function DockInner(props) {
         fillOrPolish(entry, result.text)
       })
     return undefined
-  }, [manualTrigger, nodes, preferences, sessionId, fillEntry])
+  }, [manualTrigger, lastAssistant, preferences, sessionId, fillEntry])
 
   const toggleSettings = useCallback(() => {
     settingsStore.set(!settingsStore.get())
